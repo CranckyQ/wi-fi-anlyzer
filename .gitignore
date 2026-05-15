@@ -1,0 +1,23 @@
+# MATLAB autosave / backup
+*.asv
+*.m~
+*.autosave
+
+# Simulink / codegen (if you add models later)
+slprj/
+*.slxc
+
+# Captures and outputs (large / machine-local)
+data/
+results/
+*.dat
+*.mat
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Python / tooling (if added later)
+__pycache__/
+*.pyc
+.venv/
