@@ -80,7 +80,29 @@ falling   = falling(valid);
 dur_samp  = dur_samp(valid);
 
 n_bursts = numel(rising);
-fprintf('  Bursts found (before guard): %d\n', n_bursts);
+fprintf('  Bursts found (before merge): %d\n', n_bursts);
+
+% Merge bursts in the same burst train (close gaps → one longer chunk)
+train_gap_samp = max(1, round(cfg.burst_train_gap_us * 1e-6 * fs_bb));
+if isfield(cfg, 'burst_train_gap_us') && n_bursts > 1
+    mr = rising(1);
+    mf = falling(1);
+    for k = 2:n_bursts
+        gap = rising(k) - mf(end) - 1;
+        if gap <= train_gap_samp
+            mf(end) = falling(k);
+        else
+            mr(end + 1) = rising(k); %#ok<AGROW>
+            mf(end + 1) = falling(k); %#ok<AGROW>
+        end
+    end
+    rising = mr;
+    falling = mf;
+    dur_samp = falling - rising + 1;
+    n_bursts = numel(rising);
+    fprintf('  Bursts after train merge (gap <= %.0f us): %d\n', ...
+        cfg.burst_train_gap_us, n_bursts);
+end
 
 % ── Extract packet IQ with guard samples ─────────────────────────────────
 packets = cell(n_bursts, 1);
@@ -91,6 +113,11 @@ for k = 1:n_bursts
     packets{k} = iq_bb(i1:i2);
 end
 
+sts_split = [];
+if isfield(cfg, 'split_by_sts') && cfg.split_by_sts
+    [packets, sts_split] = split_packets_by_sts(packets, fs_bb, cfg);
+end
+
 % ── Output info struct ────────────────────────────────────────────────────
 info.starts_s     = (rising  - 1) / fs_bb;
 info.ends_s       = (falling - 1) / fs_bb;
@@ -99,6 +126,7 @@ info.envelope     = envelope;
 info.threshold    = threshold;
 info.noise_floor  = noise_floor;
 info.t_vec        = t_vec;
+info.sts_split    = sts_split;
 
 % ── Print summary ────────────────────────────────────────────────────────
 if cfg.verbose && n_bursts > 0

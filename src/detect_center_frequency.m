@@ -29,7 +29,11 @@ x = x - mean(x);
 
 % ── Windowed FFT ─────────────────────────────────────────────────────────
 N_fft   = 2^nextpow2(n_use);
-win     = hann(n_use, 'periodic');
+if exist('hann', 'file') == 2
+    win = hann(n_use, 'periodic');
+else
+    win = hann_periodic(n_use);
+end
 cg      = sum(win) / n_use;            % coherent gain correction
 X       = fft(x .* win, N_fft);
 
@@ -59,8 +63,10 @@ if ~any(search_mask)
 end
 
 freq_s    = freq(search_mask);
-psd_s     = psd_smooth(search_mask);
+psd_s     = psd_db(search_mask);
+psd_s_smooth = psd_smooth(search_mask); % for optional fallback only
 
+% Strongest peak in search band
 [~, idx_local] = max(psd_s);
 idx_global     = find(search_mask, 1) + idx_local - 1;
 
@@ -77,6 +83,73 @@ end
 
 bin_width = fs / N_fft;
 fc = freq(idx_global) + delta * bin_width;
+fc_auto = fc;
+
+% ── Lab IF: force or prefer expected downconversion frequency ─────────────
+if isfield(cfg, 'expected_if_hz') && ~isempty(cfg.expected_if_hz)
+    exp_if = cfg.expected_if_hz;
+    in_band = (exp_if >= cfg.cf_search_min_hz) && (exp_if <= cfg.cf_search_max_hz);
+
+    if isfield(cfg, 'cf_force_expected_if') && cfg.cf_force_expected_if && in_band
+        fc = exp_if;
+        fprintf('  Using expected IF %.4f MHz (cf_force_expected_if)\n', fc / 1e6);
+    elseif isfield(cfg, 'cf_prefer_expected_if') && cfg.cf_prefer_expected_if && in_band
+        max_off = 5e6;
+        if isfield(cfg, 'cf_max_offset_hz') && ~isempty(cfg.cf_max_offset_hz)
+            max_off = cfg.cf_max_offset_hz;
+        end
+        if abs(fc_auto - exp_if) > max_off
+            near = abs(freq_s - exp_if) <= 10e6;
+            if any(near)
+                psd_near = psd_s(near);
+                freq_near = freq_s(near);
+                [p_near, ~] = max(psd_near);
+                fprintf('  Auto peak %.4f MHz (%.2f MHz from expected) — using lab IF %.4f MHz', ...
+                    fc_auto / 1e6, (fc_auto - exp_if) / 1e6, exp_if / 1e6);
+                if p_near < psd_s(idx_local) - 6
+                    fprintf(' (spur %.1f dB stronger; SNR may be low)\n', psd_s(idx_local) - p_near);
+                else
+                    fprintf('\n');
+                end
+            else
+                fprintf('  Auto peak %.4f MHz — using expected IF %.4f MHz (out of band spur)\n', ...
+                    fc_auto / 1e6, exp_if / 1e6);
+            end
+            fc = exp_if;
+        end
+    end
+end
+
+% Legacy fallback (weaker spur rule) when prefer/force did not apply
+if isfield(cfg, 'cf_use_expected_fallback') && cfg.cf_use_expected_fallback ...
+        && isfield(cfg, 'expected_if_hz') && ~isempty(cfg.expected_if_hz) ...
+        && abs(fc - cfg.expected_if_hz) > 5e6
+        near = abs(freq_s - cfg.expected_if_hz) <= 10e6;
+        if any(near)
+            psd_near = psd_s(near);
+            freq_near = freq_s(near);
+            [p_near, il] = max(psd_near);
+            p_band = psd_s(idx_local);
+            if p_near >= p_band - 3
+                fc_old = fc;
+                fc = freq_near(il);
+                idx_near = find(freq == freq_near(il), 1, 'first');
+                if idx_near > 1 && idx_near < numel(psd_smooth)
+                    alpha = psd_smooth(idx_near - 1);
+                    beta  = psd_smooth(idx_near);
+                    gamma = psd_smooth(idx_near + 1);
+                    delta = 0.5 * (alpha - gamma) / (alpha - 2*beta + gamma + eps);
+                    delta = max(-0.5, min(0.5, delta));
+                    fc = fc + delta * bin_width;
+                end
+                fprintf('  Band peak %.4f MHz — using %.4f MHz (near expected, within 3 dB)\n', ...
+                    fc_old / 1e6, fc / 1e6);
+            else
+                fprintf('  Band peak %.4f MHz kept (%.1f dB above spur near expected)\n', ...
+                    fc / 1e6, p_band - p_near);
+            end
+        end
+end
 
 % ── Diagnostics ──────────────────────────────────────────────────────────
 fprintf('  FFT size         : %d points\n', N_fft);

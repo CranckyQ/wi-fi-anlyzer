@@ -54,7 +54,12 @@ for k = 1:num_chunks
     i2 = min(k*chunk_size, N);
     % Column time base for this chunk only (avoids O(N) full t vector)
     tk = ((i1-1):(i2-1)).' / fs;
-    iq_shifted(i1:i2) = single(double(data_volts(i1:i2)) .* exp(-1j * 2*pi * fc * tk));
+    mix_sign = -1;
+    if isfield(cfg, 'mix_sign') && ~isempty(cfg.mix_sign)
+        mix_sign = sign(cfg.mix_sign);
+        if mix_sign == 0, mix_sign = -1; end
+    end
+    iq_shifted(i1:i2) = single(double(data_volts(i1:i2)) .* exp(1j * mix_sign * 2*pi * fc * tk));
 end
 
 % ── Low-pass filter ───────────────────────────────────────────────────────
@@ -78,15 +83,29 @@ f_norm = min(f_norm, 0.9999);
 
 fprintf('  LPF: passband %.2f MHz  stopband %.2f MHz\n', fp/1e6, fs_stop/1e6);
 
-[n_ord, fo, mo, w] = firpmord(f_norm, [1 0], [0.01159, 0.001]);
-% Cap order to avoid excessive computation; increase for sharper filter
-n_ord = min(n_ord, 512);
-b_lpf = firpm(n_ord, fo, mo, w);
+has_sp = (exist('firpm', 'file') == 2) && (exist('firpmord', 'file') == 2);
+has_butter = (exist('butter', 'file') == 2) && (exist('filtfilt', 'file') == 2);
+a_lpf = 1;
+use_iir = false;
 
-fprintf('  LPF order: %d taps\n', numel(b_lpf));
+if has_sp
+    [n_ord, fo, mo, w] = firpmord(f_norm, [1 0], [0.01159, 0.001]);
+    n_ord = min(max(n_ord, 32), 512);
+    b_lpf = firpm(n_ord, fo, mo, w);
+    fprintf('  LPF order: %d taps (equiripple FIR)\n', numel(b_lpf));
+elseif has_butter
+    ord = 8;
+    Wn = min(fp / (fs / 2) * 0.95, 0.99);
+    [b_lpf, a_lpf] = butter(ord, Wn, 'low');
+    use_iir = true;
+    fprintf('  LPF: Butterworth IIR order %d, Wn=%.4f\n', ord, Wn);
+else
+    b_lpf = design_windowed_sinc_lpf(fs, fp, fs_stop);
+    fprintf('  LPF: %d-tap windowed-sinc (Hamming), fp=%.2f MHz\n', numel(b_lpf), fp / 1e6);
+end
 
-use_poly = isfield(cfg, 'use_polyphase_decimate') && cfg.use_polyphase_decimate ...
-    && exist('upfirdn', 'file') == 2;
+use_poly = has_sp && ~use_iir && isfield(cfg, 'use_polyphase_decimate') ...
+    && cfg.use_polyphase_decimate && exist('upfirdn', 'file') == 2;
 
 if use_poly
     % Polyphase filter + decimate: avoids computing full-rate filtered stream
@@ -94,11 +113,14 @@ if use_poly
     % and RAM savings vs filter() + stride.
     iq_bb = upfirdn(double(iq_shifted), b_lpf, 1, dec_factor);
     clear iq_shifted
-else
-    iq_filtered = filter(b_lpf, 1, double(iq_shifted));
+elseif use_iir
+    iq_filtered = filtfilt(b_lpf, a_lpf, double(iq_shifted));
     clear iq_shifted
     iq_bb = iq_filtered(1 : dec_factor : end);
     clear iq_filtered
+else
+    iq_bb = fir_decimate(iq_shifted, b_lpf, dec_factor);
+    clear iq_shifted
 end
 
 fprintf('  Baseband samples : %d\n', numel(iq_bb));
