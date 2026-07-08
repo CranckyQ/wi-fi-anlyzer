@@ -21,7 +21,7 @@ cfg = apply_capture_cfg(cfg);
 fprintf('=== Schritt 2: Pakete ausschneiden und speichern ===\n');
 
 [data_volts, ~, fs] = load_raw_data(cfg);
-[fc, ~] = detect_center_frequency(data_volts, fs, cfg);
+fc = detect_center_frequency(data_volts, fs, cfg);   % single output → fast path when IF forced
 [iq_bb, fs_bb] = shift_to_baseband(data_volts, fs, fc, cfg);
 [packets, burst_info] = segment_packets(iq_bb, fs_bb, cfg);
 

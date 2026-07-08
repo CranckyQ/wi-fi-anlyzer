@@ -22,17 +22,6 @@ function [fc, info] = detect_center_frequency(data_volts, fs, cfg)
 %                  .peak_freq
 %                  .search_min / .search_max
 
-% ── Fast path: IF is forced and caller does not need the spectrum ─────────
-% Skips the (wideband) FFT and peak search entirely. Only taken when the
-% expected IF is forced AND the second output (info) is not requested.
-forced_if = isfield(cfg, 'cf_force_expected_if') && cfg.cf_force_expected_if ...
-    && isfield(cfg, 'expected_if_hz') && ~isempty(cfg.expected_if_hz);
-if forced_if && nargout < 2
-    fc = cfg.expected_if_hz;
-    fprintf('  Forcing expected IF: %.4f MHz (FFT peak search skipped)\n', fc / 1e6);
-    return
-end
-
 % ── Select analysis segment ───────────────────────────────────────────────
 n_use = min(cfg.cf_detect_samples, numel(data_volts));
 x = double(data_volts(1:n_use));

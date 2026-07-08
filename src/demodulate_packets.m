@@ -304,8 +304,14 @@ if best_score < 10000 && isfield(best, 'off1')
                 lts1 = iq_c(lts_start + lts_gi : lts_start + lts_gi + useful_samp - 1);
                 lts2 = iq_c(lts_start + lts_gi + useful_samp : lts_start + lts_gi + 2 * useful_samp - 1);
                 H = (fft(lts1, fft_size) + fft(lts2, fft_size)) / 2;
+                fd1 = fft(lts1, fft_size);
+                fd2 = fft(lts2, fft_size);
+                cfo_fine = angle(sum(conj(fd1(:)) .* fd2(:))) / (2 * pi * sym_samp / fs);
+                iq_c = iq_c .* exp(-1j * 2 * pi * cfo_fine * t_ch);
+                cfo_total = cfo_try + cfo_fine;
             else
                 H = ones(fft_size, 1);
+                cfo_total = cfo_try;
             end
             iq_data = iq_c(pre_samp + 1:end);
             if numel(iq_data) < sym_samp
@@ -320,7 +326,7 @@ if best_score < 10000 && isfield(best, 'off1')
                 if sc > best_score
                     best_score = sc;
                     best.off1 = off;
-                    best.cfo = cfo_try;
+                    best.cfo = cfo_total;
                     best.phase = ph;
                     best.H = H;
                     best.sf = sf;

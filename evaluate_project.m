@@ -30,7 +30,7 @@ srcs = {'src/load_raw_data.m', 'src/detect_center_frequency.m', ...
     'src/demodulate_packets.m', 'src/parse_signal_field.m', ...
     'src/recover_psdu_wlan.m', 'src/parse_mac_header.m', ...
     'src/parse_ip_udp.m', 'src/decode_ascii_payload.m', ...
-    'src/check_fcs.m', 'src/bit_byte_utils.m'};
+    'src/check_fcs.m', 'src/bit_byte_utils.m', 'src/crc32_ieee.m'};
 have_src = cellfun(@(f) isfile(fullfile(repo_root, f)), srcs);
 checks(end+1, :) = {'  Pipeline-Module', 5, mean(have_src), ...
     sprintf('%d/%d Dateien', sum(have_src), numel(have_src))};
@@ -43,7 +43,7 @@ try
     cfg.verbose = false;
     cfg = apply_capture_cfg(cfg);
     [dv, ~, fs] = load_raw_data(cfg);
-    [fc, ~] = detect_center_frequency(dv, fs, cfg);
+    fc = detect_center_frequency(dv, fs, cfg);   % single output → fast path when IF forced
     [iq, fsb] = shift_to_baseband(dv, fs, fc, cfg);
     [pk, ~] = segment_packets(iq, fsb, cfg);
     n_bursts = numel(pk);

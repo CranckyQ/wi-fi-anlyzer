@@ -60,8 +60,8 @@ cfg.demod_fs            = 20e6;      % OFDM sample rate (802.11 = 20 MS/s)
 cfg.demod_fft_size      = 64;        % OFDM FFT size (802.11g standard)
 cfg.demod_n_subcarriers = 52;        % Data + pilot subcarriers
 cfg.demod_frame_search_samp = 320;   % Search window for preamble alignment
-cfg.demod_cfo_search_hz     = 80e3;  % Half-width of CFO search around STS estimate [Hz]
-cfg.demod_cfo_step_hz       = 2e3;   % CFO grid step [Hz]
+cfg.demod_cfo_search_hz     = 300e3; % Half-width of CFO search around STS estimate [Hz]
+cfg.demod_cfo_step_hz       = 5e3;   % CFO grid step [Hz]
 
 % -------------------------------------------------------------------------
 %  Output / results
@@ -71,8 +71,11 @@ cfg.verbose             = true;      % Print per-packet info
 cfg.plot_max_packets    = 6;         % Max constellation figures to generate
 cfg.try_wlan_toolbox    = true;      % Call wlanPacketRecover when WLAN Toolbox licensed
 cfg.decode_psdu         = true;      % Attempt full PSDU bit decode after SIGNAL field
-% Open-WiFi lab capture (no WPA) — place WIFI_CH1_04.dat in data/, then run_open_lab
-cfg.open_lab_capture_id   = '04';
+
+% -------------------------------------------------------------------------
+%  Open-WiFi lab capture (no WPA) — place WIFI_CH1_04.dat in data/, then run_open_lab
+% -------------------------------------------------------------------------
+cfg.open_lab_capture_id    = '04';
 cfg.open_lab_expected_text = 'Hello from ESP32';  % substring to match in UDP ASCII
 
 end
