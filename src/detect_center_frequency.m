@@ -22,6 +22,17 @@ function [fc, info] = detect_center_frequency(data_volts, fs, cfg)
 %                  .peak_freq
 %                  .search_min / .search_max
 
+% ── Fast path: IF is forced and caller does not need the spectrum ─────────
+% Skips the (wideband) FFT and peak search entirely. Only taken when the
+% expected IF is forced AND the second output (info) is not requested.
+forced_if = isfield(cfg, 'cf_force_expected_if') && cfg.cf_force_expected_if ...
+    && isfield(cfg, 'expected_if_hz') && ~isempty(cfg.expected_if_hz);
+if forced_if && nargout < 2
+    fc = cfg.expected_if_hz;
+    fprintf('  Forcing expected IF: %.4f MHz (FFT peak search skipped)\n', fc / 1e6);
+    return
+end
+
 % ── Select analysis segment ───────────────────────────────────────────────
 n_use = min(cfg.cf_detect_samples, numel(data_volts));
 x = double(data_volts(1:n_use));
@@ -29,7 +40,11 @@ x = x - mean(x);
 
 % ── Windowed FFT ─────────────────────────────────────────────────────────
 N_fft   = 2^nextpow2(n_use);
-win     = hann(n_use, 'periodic');
+if exist('hann', 'file') == 2
+    win = hann(n_use, 'periodic');
+else
+    win = hann_periodic(n_use);
+end
 cg      = sum(win) / n_use;            % coherent gain correction
 X       = fft(x .* win, N_fft);
 
@@ -77,6 +92,22 @@ end
 
 bin_width = fs / N_fft;
 fc = freq(idx_global) + delta * bin_width;
+
+% Force lab IF when auto-detection is unreliable for this setup
+if isfield(cfg, 'cf_force_expected_if') && cfg.cf_force_expected_if ...
+        && isfield(cfg, 'expected_if_hz') && ~isempty(cfg.expected_if_hz)
+    fprintf('  Forcing expected IF: %.4f MHz (was %.4f MHz)\n', ...
+        cfg.expected_if_hz / 1e6, fc / 1e6);
+    fc = cfg.expected_if_hz;
+% Fallback when early capture is mostly idle (02/03) and peak is unreliable
+elseif isfield(cfg, 'cf_use_expected_fallback') && cfg.cf_use_expected_fallback ...
+        && isfield(cfg, 'expected_if_hz') && ~isempty(cfg.expected_if_hz)
+    if abs(fc - cfg.expected_if_hz) > 5e6
+        fprintf('  Auto fc %.4f MHz far from expected — using %.4f MHz\n', ...
+            fc / 1e6, cfg.expected_if_hz / 1e6);
+        fc = cfg.expected_if_hz;
+    end
+end
 
 % ── Diagnostics ──────────────────────────────────────────────────────────
 fprintf('  FFT size         : %d points\n', N_fft);

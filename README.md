@@ -2,6 +2,8 @@
 
 MATLAB project for demodulating captured 802.11 b/g/n transmissions.
 
+> **Scope:** Zielarchitektur bis UDP; implementiert in MATLAB bis PHY inkl. SIGNAL-Feld, teilweise PSDU/MAC und IP/UDP-Parser (nur unverschlüsselter Traffic). Details: `docs/moodle_laborversuch_wifi_sdr.md`.
+
 ## Signal parameters
 
 | Parameter | Value |
@@ -18,27 +20,79 @@ MATLAB project for demodulating captured 802.11 b/g/n transmissions.
 ```
 wifianalyzer/
 ├── main.m                             ← Entry point — run this
+├── run_capture.m                      ← main for capture 01/02/03
+├── quick_check.m                      ← Wifi_04-style burst + IF preview
+├── step1_identify_packets.m           ← PDF Schritt 1: Envelope, 6 Pakete
+├── step2_export_packets.m             ← PDF Schritt 2: .mat pro Paket
+├── step3_demod_packet.m               ← PDF Schritt 3+4: ein Paket demodulieren
+├── setup_captures.m                   ← Copy .dat files from Downloads → data/
+├── run_analysis.m                     ← Shared pipeline
 ├── config.m                           ← All tunable parameters
 ├── wifianalyzer.code-workspace
 ├── src/
+│   ├── apply_capture_cfg.m            ← Resolve WIFI_CH1_XX.dat path
+│   ├── quick_burst_preview.m          ← Burst + spectrum plots (quick_check)
 │   ├── load_raw_data.m                ← Step 1: int16 → volts, DC removal
+│   ├── split_raw_capture.m            ← Utility: split multi-GB captures into chunks
 │   ├── detect_center_frequency.m     ← Step 2: FFT peak search
 │   ├── shift_to_baseband.m           ← Step 3: freq shift + LPF + decimate
 │   ├── segment_packets.m             ← Step 4: burst detection
-│   ├── demodulate_packets.m          ← Step 5: OFDM demodulation
+│   ├── demodulate_packets.m          ← Step 5: OFDM demodulation + PSDU
 │   ├── parse_signal_field.m          ← Step 6: SIGNAL field Viterbi decode
+│   ├── recover_psdu_wlan.m           ← PSDU via wlanNonHTDataRecover
+│   ├── parse_mac_header.m            ← 802.11 MAC header parser
+│   ├── parse_ip_udp.m                ← LLC/SNAP → IPv4 → UDP/TCP (open WiFi)
+│   ├── check_fcs.m                   ← CRC-32 FCS check (frame integrity)
+│   ├── bit_byte_utils.m              ← Shared LSB-first bit/byte helpers
+│   ├── validate_signal_burst.m       ← Reject impossible SIGNAL lengths
 │   ├── print_signal_summary.m        ← Console table of all SIGNAL results
+│   ├── print_psdu_summary.m          ← PSDU / MAC / IP summary
 │   ├── plot_overview.m               ← Diagnostic 4-panel figure
 │   └── plot_constellations.m         ← Per-packet constellation + EVM
 ├── data/                              ← Put your .dat files here
 └── results/                           ← Figures and MAT files saved here
 ```
 
-## Quick start
+## Quick start (WIFI_CH1_01 … 03 from Gage / Wifi_04.m)
 
 1. Open `wifianalyzer.code-workspace` in VS Code.
-2. Edit `config.m` — set `cfg.filename` to your `.dat` file path.
-3. Run `main.m` (press **Ctrl+Shift+B** or use the MATLAB terminal).
+2. Put captures in `Downloads` or run once:
+
+```matlab
+setup_captures    % copies WIFI_CH1_01..03.dat into data/
+```
+
+3. Fast check (same idea as `Wifi_04.m` — bursts + ~47 MHz FFT):
+
+```matlab
+quick_check('02')
+```
+
+4. Full 802.11 analysis:
+
+```matlab
+run_capture('02')              % default: 50e6 samples (~50 ms)
+run_capture('03', 'num_samples', 500e6)   % full 0.5 s file
+main                           % uses cfg.capture_id in config.m
+```
+
+Files are found automatically in `data/` or `C:\Users\CRANCKY\Downloads\`.
+Edit `config.m` for `cfg.capture_id`, `cfg.downloads_dir`, or `cfg.num_samples`.
+
+For multi-GB recordings, split the raw file first:
+
+```matlab
+addpath('src');
+manifest = split_raw_capture('data/WIFI_CH1_02.dat', 'data/chunks', ...
+    'fs', 1e9, ...
+    'samples_per_chunk', 50e6, ...
+    'overlap_samples', 2e6, ...
+    'sample_type', 'int16', ...
+    'overwrite', true);
+```
+
+Then set `cfg.filename` to one of the generated chunk files and run `main.m`.
+The German Moodle/lab handout is in `docs/moodle_laborversuch_wifi_sdr.md`.
 
 ## Processing pipeline
 
@@ -71,22 +125,25 @@ segment_packets.m
       │  {packets}
       ▼
 demodulate_packets.m
-  • Coarse CFO correction (short preamble autocorrelation)
+  • STS correlation at burst guard offset (skips false early peaks)
+  • Joint search: frame offset, CFO, carrier phase
   • Channel estimation from long training sequence (LTS)
   • OFDM symbol extraction: strip CP → 64-point FFT
-  • One-tap equalization per subcarrier
-  • Calls parse_signal_field on symbol 0 (the SIGNAL symbol)
-  • Returns constellation points [48 data subcarriers × N payload symbols]
+  • One-tap equalization + pilot phase tracking
+  • SIGNAL field decode + burst-duration validation
+  • Optional PSDU recovery (wlanNonHTDataRecover) + MAC/IP parse
       │  results struct array
       ▼
 parse_signal_field.m  (called per packet inside demodulate_packets)
   • Reads first OFDM symbol (always BPSK R=1/2)
-  • Computes soft LLRs from equalized subcarriers
-  • Runs rate-1/2 K=7 Viterbi decoder (g0=133₈, g1=171₈)
-  • Extracts RATE[4], RESERVED[1], LENGTH[12], PARITY[1], TAIL[6]
-  • Looks up data rate (6/9/12/18/24/36/48/54 Mbps)
-  • Computes expected number of payload OFDM symbols
-  • Validates parity bit and tail bits
+  • vitdec when Communications Toolbox available
+  • Validates parity, tail, rate, PSDU length vs burst duration
+      │
+      ▼
+recover_psdu_wlan / parse_mac_header / parse_ip_udp
+  • Full PSDU bits when sync is good (partial WLAN Toolbox functions work)
+  • MAC addresses from header (reliable only on open/unencrypted captures)
+  • IP/UDP fields when LLC/SNAP + IPv4 payload is present
       │
       ▼
 print_signal_summary   — tabular console output
@@ -128,17 +185,35 @@ Rate encoding (IEEE 802.11-2020 Table 17-6):
 | `cfg.fs` | `1e9` | ADC sample rate [Hz] |
 | `cfg.input_range_mv` | `2000` | ADC ±full-scale [mV] |
 | `cfg.cf_detect_samples` | `2e6` | Samples for spectrum analysis |
-| `cfg.cf_search_min_hz` | `10e6` | Lower search bound [Hz] |
+| `cfg.cf_search_min_hz` | `40e6` | Lower search bound [Hz] (avoid 30 MHz edge) |
 | `cfg.cf_search_max_hz` | `490e6` | Upper search bound [Hz] |
 | `cfg.bb_bw_hz` | `25e6` | Baseband LPF cutoff [Hz] |
 | `cfg.bb_downsample_rate` | `40e6` | Target sample rate after decimation |
 | `cfg.burst_smooth_us` | `1.0` | Envelope smoothing window [µs] |
 | `cfg.burst_threshold_rel` | `0.35` | Threshold relative position (0–1) |
-| `cfg.burst_min_dur_us` | `20.0` | Minimum valid burst [µs] |
-| `cfg.burst_max_gap_us` | `4.0` | Gap bridging width [µs] |
+| `cfg.burst_min_dur_us` | `50.0` | Minimum valid burst [µs] |
+| `cfg.demod_min_burst_us` | `300.0` | Min burst for OFDM/SIGNAL decode |
+| `cfg.demod_cfo_search_hz` | `80e3` | CFO search half-width around STS estimate |
+| `cfg.decode_psdu` | `true` | Attempt PSDU + MAC decode after SIGNAL |
+| `cfg.burst_guard_us` | `40.0` | Pre-burst guard in segmentation (STS sync anchor) |
 
 ## Requirements
 
-- MATLAB R2021b or newer
-- Signal Processing Toolbox (for `firpmord`, `firpm`, `hilbert`)
+- MATLAB R2021b or newer (tested with R2026a)
+- Signal Processing Toolbox (for `firpm`, `hilbert`, `upfirdn`) — custom LPF fallback without it
+- Communications Toolbox (for `vitdec` in SIGNAL decode)
+- Partial WLAN Toolbox functions (`wlanNonHTDataRecover`) work without full license for PSDU decode
 - [MATLAB extension for VS Code](https://marketplace.visualstudio.com/items?itemName=MathWorks.language-matlab)
+
+## Open WiFi lab (Capture 04 — ASCII goal)
+
+1. Flash `docs/esp32_open_udp.ino` on ESP32 (open AP `ESP_LAB_OPEN`, no password).
+2. Record IF signal while ESP sends UDP → save as `data/WIFI_CH1_04.dat`.
+3. Run:
+
+```matlab
+run_open_lab()
+```
+
+This runs the full pipeline and checks for the expected substring (`Hello from ESP32` in `config.m`).
+Encrypted captures (02/03) will show `TXT: Verschlüsselt — ASCII nicht möglich`.

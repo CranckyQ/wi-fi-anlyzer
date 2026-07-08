@@ -86,8 +86,27 @@ try
     %   Puncturing: none (rate 1/2 for SIGNAL)
     %   Output: 24 decoded bits (18 info + 6 tail)
 
+    sig1 = decode_signal_from_llr(llr, sig);
+    sig2 = decode_signal_from_llr(-llr, sig);
+    if score_signal_field(sig1) >= score_signal_field(sig2)
+        sig = sig1;
+    else
+        sig = sig2;
+    end
+
+catch ME
+    sig.status = sprintf('decode_error: %s', ME.message);
+end
+
+end
+
+
+function sig = decode_signal_from_llr(llr, sig)
+% DECODE_SIGNAL_FROM_LLR  Viterbi + field parsing for 48 LLRs.
+
     decoded_bits = viterbi_decode_r12(llr);   % 24 bits
     sig.raw_bits = decoded_bits(:).';
+    sig.llr = llr(:).';
 
     % ── Step 4: extract sub-fields ───────────────────────────────────────
     rate_bits   = decoded_bits(1:4);          % MSB first per 802.11 spec
@@ -96,8 +115,14 @@ try
     parity_bit  = decoded_bits(18);
     tail_bits   = decoded_bits(19:24);
 
-    % Convert RATE bits to uint8 (bit 0 = rate_bits(1) = LSB in spec)
-    mcs_code = uint8(rate_bits(1)*1 + rate_bits(2)*2 + rate_bits(3)*4 + rate_bits(4)*8);
+    % RATE field: try LSB-first and MSB-first (air bit order ambiguity)
+    mcs_lsb = uint8(rate_bits(1)*1 + rate_bits(2)*2 + rate_bits(3)*4 + rate_bits(4)*8);
+    mcs_msb = uint8(rate_bits(4)*1 + rate_bits(3)*2 + rate_bits(2)*4 + rate_bits(1)*8);
+    if ~isnan(lookup_rate_scalar(mcs_lsb))
+        mcs_code = mcs_lsb;
+    else
+        mcs_code = mcs_msb;
+    end
     sig.mcs_code = mcs_code;
 
     % Convert LENGTH bits (LSB first)
@@ -137,10 +162,29 @@ try
         sig.status = 'ok';
     end
 
-catch ME
-    sig.status = sprintf('decode_error: %s', ME.message);
 end
 
+
+function sc = score_signal_field(sig)
+sc = -1000;
+if isfield(sig, 'raw_bits') && all(sig.raw_bits == 0)
+    return
+end
+if strcmp(sig.status, 'ok')
+    sc = 10000;
+    return
+end
+known = [13, 15, 5, 7, 9, 11, 1, 3];
+if sig.parity_ok && sig.tail_ok && any(sig.mcs_code == known)
+    sc = 5000;
+    return
+end
+if sig.parity_ok && sig.tail_ok
+    sc = 800;
+end
+if any(sig.mcs_code == known)
+    sc = max(sc, 500);
+end
 end
 
 
@@ -149,14 +193,17 @@ end
 % =========================================================================
 
 function decoded = viterbi_decode_r12(llr)
-% VITERBI_DECODE_R12  Hard-decision Viterbi decoder for the 802.11
-% rate-1/2, K=7 convolutional code.
-%
-% Generator polynomials (octal): g0 = 133, g1 = 171
-% Constraint length K = 7  →  64 states
-%
-% Input:  llr  [1×48] — soft LLRs for 48 coded bits (24 pairs)
-% Output: decoded [1×24] — decoded bits (hard decision)
+% VITERBI_DECODE_R12  Decode 802.11 rate-1/2, K=7 SIGNAL field (24 bits).
+
+if exist('vitdec', 'file') == 2 && exist('poly2trellis', 'file') == 2
+    persistent trellis
+    if isempty(trellis)
+        trellis = poly2trellis(7, [133 171]);
+    end
+    coded = double(llr(:).' < 0);
+    decoded = vitdec(coded, trellis, 24, 'trunc', 'hard');
+    return
+end
 
 K        = 7;
 n_states = 2^(K-1);   % 64
@@ -172,13 +219,13 @@ out_bits = zeros(n_states, 2, 2);   % (state, input, output_bit_0or1)
 next_state = zeros(n_states, 2, 'uint8');
 
 for s = 0:n_states-1
-    bits_s = de2bi(s, K-1, 'left-msb');   % [s1..s6]
+    bits_s = dec2bits_msb(s, K - 1);   % [s1..s6], MSB first
     for inp = 0:1
         reg = [inp, bits_s];               % full K-bit shift register
         b0 = mod(sum(reg .* g0), 2);
         b1 = mod(sum(reg .* g1), 2);
         out_bits(s+1, inp+1, :) = [b0, b1];
-        next_state(s+1, inp+1) = uint8(bi2de([inp, bits_s(1:end-1)], 'left-msb'));
+        next_state(s+1, inp+1) = uint8(bits2dec_msb([inp, bits_s(1:end-1)]));
     end
 end
 
@@ -223,23 +270,41 @@ for t = 1:n_out
     path_metric = new_metric;
 end
 
-% Traceback from best final state
-[~, best] = min(path_metric);
-state = best - 1;
-
+% Traceback from state 0 (tail bits flush the 802.11 convolutional encoder)
+state = 0;
 decoded = zeros(1, n_out);
 for t = n_out:-1:1
-    decoded(t) = double(traceback(state+1, t));
-    inp = decoded(t);
-    % Reverse next_state to find predecessor
-    for s = 0:n_states-1
-        if double(next_state(s+1, inp+1)) == state
+    inp = double(traceback(state + 1, t));
+    decoded(t) = inp;
+    for s = 0:n_states - 1
+        if double(next_state(s + 1, inp + 1)) == state
             state = s;
             break
         end
     end
 end
 
+end
+
+
+function bits = dec2bits_msb(value, n_bits)
+bits = zeros(1, n_bits);
+for k = 1:n_bits
+    bits(k) = mod(floor(value / 2^(n_bits - k)), 2);
+end
+end
+
+
+function value = bits2dec_msb(bits)
+value = 0;
+for k = 1:numel(bits)
+    value = value * 2 + bits(k);
+end
+end
+
+
+function rate = lookup_rate_scalar(mcs_code)
+[rate, ~, ~] = lookup_rate(mcs_code);
 end
 
 
