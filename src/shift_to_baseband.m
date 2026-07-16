@@ -124,23 +124,6 @@ fprintf('  LPF: windowed-sinc fallback, %d taps (hamming)\n', N);
 end
 
 
-function y = fir_decimate_poly(x, b, dec_factor)
-% FIR_DECIMATE_POLY  Filter then decimate without upfirdn.
-
-x = x(:);
-b = b(:);
-L = numel(b);
-n_out = floor((numel(x) - L) / dec_factor) + 1;
-n_out = max(0, n_out);
-y = complex(zeros(n_out, 1));
-
-for n = 1:n_out
-    idx = (n - 1) * dec_factor + (1:L);
-    y(n) = sum(x(idx) .* b);
-end
-end
-
-
 function y = decimate_staged(x, fs_in, fs_out, fp)
 % DECIMATE_STAGED  Two-stage FIR decimation without Signal Processing Toolbox.
 

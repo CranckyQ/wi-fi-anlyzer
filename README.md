@@ -4,7 +4,24 @@ MATLAB project for demodulating captured 802.11 b/g/n transmissions.
 
 > **Scope:** Zielarchitektur bis UDP; implementiert in MATLAB bis PHY inkl. SIGNAL-Feld, teilweise PSDU/MAC und IP/UDP-Parser (nur unverschlüsselter Traffic). Details: `docs/moodle_laborversuch_wifi_sdr.md`.
 
+> **Zwei Aufnahme-Familien — nicht verwechseln.** Das Repo verarbeitet zwei
+> grundverschiedene Datensätze mit getrennten Ketten:
+>
+> | | `WIFI_CH1_01..03` | `13073718` / `13086500` |
+> |---|---|---|
+> | Abtastrate | 1 GS/s | **500 MS/s** |
+> | Trägerfrequenz | 47,783 MHz | **75,048 MHz** |
+> | Modulation | OFDM (802.11g) | **DSSS (802.11b)** |
+> | Verschlüsselung | WPA/CCMP | **keine** |
+> | Config | `config.m` | `config_dsss.m` |
+> | Einstieg | `run_capture('02')` | `run_dsss_lab('13073718.dat')` |
+>
+> Die OFDM-Kette ist auf die DSSS-Aufnahmen **nicht** anwendbar und umgekehrt.
+> Details: `docs/DSSS_802_11b.md`.
+
 ## Signal parameters
+
+### OFDM captures (`WIFI_CH1_01..03`)
 
 | Parameter | Value |
 |---|---|
@@ -13,7 +30,18 @@ MATLAB project for demodulating captured 802.11 b/g/n transmissions.
 | Input range | ±2 V (configurable) |
 | Downconversion | Real IF — center frequency unknown, auto-detected |
 | Bandwidth | up to 500 MHz (Nyquist at 1 GS/s) |
-| WiFi standard | 802.11 b/g/n (20 MHz channel, OFDM) |
+| WiFi standard | 802.11 g/n (20 MHz channel, OFDM) |
+
+### DSSS captures (`13073718`, `13086500`)
+
+| Parameter | Value | Wie ermittelt |
+|---|---|---|
+| ADC sample rate | **500 MS/s** | Chipraten-Scan (siehe unten) |
+| ADC word width | int16, kein Header | Hexdump |
+| Input range | ±2 V (86 % ausgesteuert) | Min/Max der Samples |
+| Center frequency | **75,048 MHz** | Quadrieren → Ton bei 2·fc |
+| Chip rate | 11 Mchip/s (Barker-11) | Korrelations-Scan |
+| WiFi standard | **802.11b (DSSS)** | OFDM-STF-Autokorrelation = 0,10 |
 
 ## Project structure
 
@@ -21,6 +49,8 @@ MATLAB project for demodulating captured 802.11 b/g/n transmissions.
 wifianalyzer/
 ├── main.m                             ← Entry point — run this
 ├── run_capture.m                      ← main for capture 01/02/03
+├── run_dsss_lab.m                     ← main for 802.11b DSSS captures
+├── config_dsss.m                      ← DSSS parameters (fs=500 MS/s, fc=75 MHz)
 ├── quick_check.m                      ← Wifi_04-style burst + IF preview
 ├── step1_identify_packets.m           ← PDF Schritt 1: Envelope, 6 Pakete
 ├── step2_export_packets.m             ← PDF Schritt 2: .mat pro Paket
@@ -48,7 +78,15 @@ wifianalyzer/
 │   ├── print_signal_summary.m        ← Console table of all SIGNAL results
 │   ├── print_psdu_summary.m          ← PSDU / MAC / IP summary
 │   ├── plot_overview.m               ← Diagnostic 4-panel figure
-│   └── plot_constellations.m         ← Per-packet constellation + EVM
+│   ├── plot_constellations.m         ← Per-packet constellation + EVM
+│   │
+│   │   ── 802.11b DSSS chain (separate from the OFDM chain above) ──
+│   ├── estimate_carrier_dsss.m       ← Carrier via squaring (tone at 2·fc)
+│   ├── identify_bursts_dsss.m        ← Burst detection (block max, no gap bridging)
+│   ├── barker_despread.m             ← Barker-11 matched filter + chip timing
+│   ├── descramble_11b.m              ← Self-synchronising descrambler x^7+x^4+1
+│   ├── parse_plcp_dsss.m             ← SFD search + PLCP header + CRC-16
+│   └── recover_psdu_dsss.m           ← Full DSSS chain: burst → PSDU
 ├── data/                              ← Put your .dat files here
 └── results/                           ← Figures and MAT files saved here
 ```
@@ -217,3 +255,70 @@ run_open_lab()
 
 This runs the full pipeline and checks for the expected substring (`Hello from ESP32` in `config.m`).
 Encrypted captures (02/03) will show `TXT: Verschlüsselt — ASCII nicht möglich`.
+
+## 802.11b DSSS captures (`13073718.dat`, `13086500.dat`) — **Projektziel erreicht**
+
+Aufnahmen von Prof. Werner (Juli 2026), ESP32-Quelltext in `docs/`
+(MODE 1 = AP, MODE 2 = Sender, MODE 3 = Empfänger, `WIFI_PROTOCOL_11B`).
+
+```matlab
+run_dsss_lab('13073718.dat')
+run_dsss_lab('13086500.dat')
+```
+
+### Ergebnis
+
+Der vom ESP32 gesendete Text ist aus der **echten Funkaufnahme** lesbar.
+7 von 7 langen Frames dekodiert, **alle mit FCS OK**:
+
+| Datei | Frames | Beacon |
+|---|---|---|
+| `13073718.dat` | `TTTTTTTTTTTTTTTTTTTT`, `UUUUUUUUUUUUUUUUUUUU` | SSID `WIFITEST` |
+| `13086500.dat` | `PPPPPPPPPPPPPPPPPPPP`, `QQQQQQQQQQQQQQQQQQQQ`, `RRRRRRRRRRRRRRRRRRRR` | SSID `WIFITEST` |
+
+Zwei unabhängige Plausibilitätsbelege: Die Buchstaben sind **aufeinanderfolgend**
+(P→Q→R, T→U) im Abstand ~40,7 ms — exakt `main.cpp` MODE 2
+(`ch = (ch >= 'Z') ? 'A' : ch + 1;` mit `delay(40)`). Und der Beacon liefert
+`SSID = "WIFITEST"` = `ap_ssid` im Quelltext.
+
+### Keine Verschlüsselung
+
+In allen Frames ist `Protected = 0`. Das `no encryption` im ESP32-Sketch
+(`WiFi.softAP(ap_ssid, nullptr, CHANNEL)`) ist erfolgreich implementiert —
+es muss nichts geöffnet werden.
+
+### DSSS-Kette
+
+```
+reell @ 500 MS/s
+  → Mischen mit e^{-j2π·fc·t}              estimate_carrier_dsss
+  → Tiefpass 9 MHz
+  → Resampling auf 44 MS/s (= 4 sps)       resample(y, 11, 125)
+  → Barker-11-Matched-Filter               barker_despread
+  → DBPSK differentiell                    (kein PLL nötig)
+  → Descrambler x^7+x^4+1                  descramble_11b
+  → SFD + PLCP-Header                      parse_plcp_dsss
+  → PSDU-Bits → Bytes (LSB-first)          bit_byte_utils
+  → FCS / MAC / IP / UDP / ASCII           check_fcs, parse_mac_header, ...
+```
+
+Wiederverwendet aus der OFDM-Kette: `load_raw_data`, `bit_byte_utils`,
+`crc32_ieee`, `check_fcs`, `parse_mac_header`, `parse_ip_udp`,
+`decode_ascii_payload`, `hann_periodic`.
+
+**Nicht anwendbar** auf DSSS: `demodulate_packets`, `parse_signal_field`,
+`recover_psdu_wlan`, `wlan_sts_template`, `find_sts_start`, `try_wlan_recovery`
+— alles OFDM-spezifisch (STS/LTS, SIGNAL-Feld, 64-Punkt-FFT).
+
+### Grenzen
+
+* Nur **Long Preamble**. Short-Preamble-Frames (SFD `0x05CF`) werden mit
+  `no_sfd` abgelehnt — betrifft die ACKs (106 µs) und STA→AP-Frames.
+* Nur **1 Mbps DBPSK** für die PSDU. 2 Mbps DQPSK und 5,5/11 Mbps CCK werden
+  am PLCP-Header korrekt erkannt, aber nicht demoduliert.
+
+Fürs Projektziel unerheblich: Der AP sendet den UDP-Broadcast ohnehin mit
+1 Mbps neu (Broadcast läuft immer auf der Basisrate) — genau dieses Frame
+trägt den lesbaren Text.
+
+Details und die Herleitung von `fs = 500 MS/s`: `docs/DSSS_802_11b.md`.

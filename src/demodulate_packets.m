@@ -202,10 +202,21 @@ if isfield(cfg, 'demod_cfo_step_hz') && ~isempty(cfg.demod_cfo_step_hz)
 end
 
 L = numel(iq);
-t_full = (0:L-1).' / fs;
 best_score = -inf;
 best = struct('off', 0, 'cfo', 0, 'phase', 0, 'H', ones(fft_size, 1), ...
     'sf', struct('status', 'sync_fail'), 'iq', iq, 'sts_peak', 0);
+
+% Every (offset, CFO, phase) candidate below only ever looks at the first
+% pre_samp+sym_samp samples after the offset (the LTS for channel/CFO
+% estimation, then the first OFDM symbol for the SIGNAL field). The code
+% used to CFO-mix the *entire* remaining burst for every single candidate
+% just to look at that first symbol -- for a long data packet this meant
+% re-mixing thousands of unused samples tens of thousands of times. Cap the
+% per-candidate mixing window to what's actually read; the offset-validity
+% check below (off + pre_samp + sym_samp > L) already guarantees this many
+% samples exist for every candidate we don't skip, so this is a pure
+% speed fix with no change to which candidate wins or what gets decoded.
+search_len = pre_samp + sym_samp;
 
 for iq_try = 1:2
     if iq_try == 2
@@ -231,8 +242,8 @@ for iq_try = 1:2
         if off + pre_samp + sym_samp > L
             continue
         end
-        chunk = iq_in(off:end);
-        t_ch = (0:numel(chunk)-1).' / fs;
+        chunk = iq_in(off : off + search_len - 1);
+        t_ch = (0:search_len-1).' / fs;
 
         for cfo_try = cfo_grid
             iq_c = chunk .* exp(-1j * 2 * pi * cfo_try * t_ch);
@@ -247,7 +258,6 @@ for iq_try = 1:2
                 cfo_fine = angle(sum(conj(fd1(:)) .* fd2(:))) / (2 * pi * sym_samp / fs);
                 iq_c = iq_c .* exp(-1j * 2 * pi * cfo_fine * t_ch);
                 cfo_total = cfo_try + cfo_fine;
-                t_ch = (0:numel(iq_c)-1).' / fs;
             else
                 H = ones(fft_size, 1);
                 cfo_total = cfo_try;
@@ -272,7 +282,6 @@ for iq_try = 1:2
                     best.H = H;
                     best.sf = sf;
                     best.sts_peak = sts_peak;
-                    best.iq = iq_c;
                     best.conj = (iq_try == 2);
                 end
             end
@@ -295,9 +304,9 @@ if best_score < 10000 && isfield(best, 'off1')
         if off + pre_samp + sym_samp > L
             continue
         end
-        chunk = iq_ref(off:end);
+        chunk = iq_ref(off : off + search_len - 1);
+        t_ch = (0:search_len-1).' / fs;
         for cfo_try = cfo_fine_grid
-            t_ch = (0:numel(chunk)-1).' / fs;
             iq_c = chunk .* exp(-1j * 2 * pi * cfo_try * t_ch);
             lts_start = stf_samp + 1;
             if lts_start + lts_gi + 2 * useful_samp <= numel(iq_c)
@@ -330,11 +339,30 @@ if best_score < 10000 && isfield(best, 'off1')
                     best.phase = ph;
                     best.H = H;
                     best.sf = sf;
-                    best.iq = iq_c;
                 end
             end
         end
     end
+end
+
+% The search above only ever mixed/scored the first search_len samples of
+% each candidate. Now that the winning (offset, CFO) pair is known, build
+% the CFO-corrected IQ over the *full* remaining burst once -- this is what
+% downstream payload demodulation actually needs. Applying the combined
+% CFO correction in one pass here is mathematically identical to the two
+% sequential per-candidate corrections used during search
+% (exp(-j*a)*exp(-j*b) == exp(-j*(a+b))), so this does not change the
+% result, only when the full-length mixing work happens (once, not per
+% candidate). Skipped when the autocorr-only fallback below takes over --
+% that path already builds its own full-length best.iq.
+if best_score >= 0 && isfield(best, 'off1')
+    iq_ref = iq;
+    if isfield(best, 'conj') && best.conj
+        iq_ref = conj(iq);
+    end
+    chunk_full = iq_ref(best.off1:end);
+    t_full_ch = (0:numel(chunk_full)-1).' / fs;
+    best.iq = chunk_full .* exp(-1j * 2 * pi * best.cfo * t_full_ch);
 end
 
 % Fallback: autocorr only

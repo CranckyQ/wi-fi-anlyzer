@@ -9,7 +9,7 @@ function cfg = config()
 % -------------------------------------------------------------------------
 repo = fileparts(mfilename('fullpath'));
 cfg.capture_id      = '02';          % '01'..'04' — or set cfg.filename
-cfg.data_dir        = 'C:\Users\CRANCKY\OneDrive\Desktop\Wi-fi anlyzer\wifianalyzer\data';
+cfg.data_dir        = fullfile(repo, 'data');
 cfg.downloads_dir   = 'C:\Users\CRANCKY\Downloads';
 cfg.filename        = '';            % Auto from capture_id if empty
 % Memory hint: int16 file read + single volts ≈ 6 bytes/sample peak.
@@ -77,5 +77,7 @@ cfg.decode_psdu         = true;      % Attempt full PSDU bit decode after SIGNAL
 % -------------------------------------------------------------------------
 cfg.open_lab_capture_id    = '04';
 cfg.open_lab_expected_text = 'Hello from ESP32';  % substring to match in UDP ASCII
+
+% 802.11b-DSSS: siehe config_dsss.m und run_dsss_lab.m (eigene Kette).
 
 end
